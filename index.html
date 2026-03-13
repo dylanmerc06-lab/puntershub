@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+<meta name="theme-color" content="#0a1a00"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<title>🏇 The Punters Club</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
+body{background:#0d1500;color:#e8d5a0;font-family:Georgia,'Times New Roman',serif;min-height:100vh;overflow-x:hidden;}
+button,select,input{font-family:inherit;}
+@keyframes fadeIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes ticker{0%{transform:translateX(100%)}100%{transform:translateX(-100%)}}
+.fade{animation:fadeIn .2s ease forwards;}
+.spin{animation:spin 1s linear infinite;}
+::-webkit-scrollbar{width:3px;}
+::-webkit-scrollbar-thumb{background:#1a3a00;border-radius:2px;}
+.silk{width:24px;height:24px;border-radius:3px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;flex-shrink:0;}
+.odds-badge{display:inline-block;background:#1a1400;border:1px solid #4a3a00;color:#f0d060;font-size:10px;padding:2px 6px;border-radius:3px;font-style:italic;}
+.form-dot{display:inline-block;width:14px;height:14px;border-radius:50%;font-size:8px;font-weight:700;text-align:center;line-height:14px;margin:0 1px;}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="module">
+import{initializeApp}from"https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+import{getDatabase,ref,set,onValue}from"https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+import{createElement as h,useState,useEffect,useCallback,useRef,useMemo}from"https://esm.sh/react@18";
+import{createRoot}from"https://esm.sh/react-dom@18/client";
+
+/* ── FIREBASE ── */
+let db;
+try{
+  const app=initializeApp({apiKey:"AIzaSyBogusKey",databaseURL:"https://boys-golf-trip-47dbe-default-rtdb.europe-west1.firebasedatabase.app",projectId:"boys-golf-trip-47dbe"});
+  db=getDatabase(app);
+}catch(e){console.error(e);}
+const DB="v1/racing";
+
+/* ── API PROXY ── */
+
+const RACING_USER="xXLg0nIK9aYV7TSCQBLDoGz1",RACING_PASS="cAz6tIMvcRjKswNFdSZX9QOj";
+async function racingFetch(path,params={}){
+  const qs=Object.keys(params).length?"?"+new URLSearchParams(params).toString():"";
+  const res=await fetch("/.netlify/functions/racing"+path+qs);
+  if(!res.ok)throw new Error("API error "+res.status);
+  return res.json();
+}
+
+/* ── HELPERS ── */
+const uid=()=>"r"+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+const fmtMoney=n=>n===undefined||n===null?"—":"€"+Number(n).toFixed(2).replace(/\.00$/,"");
+const fmtOdds=o=>o?o:"SP";
+const silkColors=["#c0392b","#2980b9","#27ae60","#8e44ad","#e67e22","#16a085","#d35400","#2c3e50","#f39c12","#1abc9c","#e74c3c","#3498db"];
+const silkColor=(i)=>silkColors[i%silkColors.length];
+
+function formDot(r){
+  const map={1:{bg:"#27ae60",c:"#fff"},2:{bg:"#f39c12",c:"#fff"},3:{bg:"#e67e22",c:"#fff"},F:{bg:"#c0392b",c:"#fff"},P:{bg:"#7f8c8d",c:"#fff"},U:{bg:"#8e44ad",c:"#fff"}};
+  const k=String(r).toUpperCase();
+  const s=map[k]||{bg:"#2c3e50",c:"#aaa"};
+  return h("span",{className:"form-dot",style:{background:s.bg,color:s.c}},k==="1"?"W":k);
+}
+
+/* ── MAIN APP ── */
+function App(){
+  const[state,setState]=useState({players:{},races:{},tips:{},bets:{},sweepstakes:{},sideBets:{}});
+  const[me,setMe]=useState(null);
+  const[view,setView]=useState("login");
+  const[sync,setSync]=useState("connecting");
+  const saveTimer=useRef(null);
+  const pendingRef=useRef(null);
+
+  useEffect(()=>{
+    if(!db){setSync("error");return;}
+    const u=onValue(ref(db,DB),snap=>{setState(snap.val()||{players:{},races:{},tips:{},bets:{},sweepstakes:{},sideBets:{}});setSync("live");},()=>setSync("error"));
+    return()=>u();
+  },[]);
+
+  const save=useCallback(s=>{
+    pendingRef.current=s;
+    clearTimeout(saveTimer.current);
+    setSync("saving");
+    saveTimer.current=setTimeout(async()=>{
+      try{await set(ref(db,DB),pendingRef.current);setSync("live");}
+      catch(e){setSync("error");}
+    },500);
+  },[]);
+
+  const update=useCallback(fn=>{
+    setState(prev=>{const next=fn(prev);save(next);return next;});
+  },[save]);
+
+  if(view==="login")return h(Login,{state,update,onLogin:p=>{setMe(p);setView("races");}});
+
+  const isAdmin=!!me?.admin;
+  const syncC={live:"#4a8a00",saving:"#8a6a00",connecting:"#336",error:"#a10"};
+
+  const nav=[
+    {id:"races",icon:"🏇",lbl:"Races"},
+    {id:"tips",icon:"🎯",lbl:"Tips"},
+    {id:"mybets",icon:"💰",lbl:"My Bets"},
+    {id:"sweep",icon:"🎰",lbl:"Sweep"},
+    {id:"board",icon:"🏆",lbl:"Board"},
+    ...(isAdmin?[{id:"admin",icon:"⚙️",lbl:"Admin"}]:[]),
+  ];
+
+  return h("div",{style:{minHeight:"100vh",background:"#0d1500"}},
+    /* ticker bar */
+    h("div",{style:{background:"#1a2800",borderBottom:"1px solid #2a4000",overflow:"hidden",height:22,position:"relative"}},
+      h("div",{style:{position:"absolute",whiteSpace:"nowrap",animation:"ticker 30s linear infinite",top:3,fontSize:9,color:"#8a9a50",letterSpacing:"0.1em"}},
+        "🏇 THE PUNTERS CLUB  ·  Live Racing Companion  ·  Bet responsibly  ·  Good luck! 🍀  ·  🏇 THE PUNTERS CLUB  ·  Live Racing Companion  ·  Bet responsibly  ·  Good luck! 🍀"
+      )
+    ),
+    /* header */
+    h("div",{style:{background:"linear-gradient(135deg,#1a2800,#0d1500)",borderBottom:"1px solid #2a4000",padding:"6px 12px",display:"flex",alignItems:"center",justifyContent:"space-between"}},
+      h("div",{style:{display:"flex",alignItems:"center",gap:7}},
+        h("div",{style:{fontSize:20}},"🏇"),
+        h("div",null,
+          h("div",{style:{fontSize:14,fontStyle:"italic",color:"#f0d060",lineHeight:1}},"The Punters Club"),
+          h("div",{style:{fontSize:7,color:"#4a6a00",letterSpacing:"0.3em",textTransform:"uppercase"}},"live racing companion")
+        )
+      ),
+      h("div",{style:{display:"flex",alignItems:"center",gap:6}},
+        h("div",{style:{width:6,height:6,borderRadius:"50%",background:syncC[sync]}}),
+        me&&h("div",{style:{fontSize:9,color:"#6a8a30"}},me.name),
+        isAdmin&&h("div",{style:{fontSize:7,background:"#1a3000",border:"1px solid #4a7000",color:"#a0c030",padding:"1px 5px",borderRadius:2}},"HOST")
+      )
+    ),
+    /* nav */
+    h("div",{style:{display:"flex",background:"#0d1500",borderBottom:"1px solid #1a2800",position:"sticky",top:0,zIndex:100}},
+      nav.map(n=>h("button",{key:n.id,onClick:()=>setView(n.id),style:{flex:"1 1 0",padding:"8px 2px 6px",border:"none",background:view===n.id?"#1a2800":"transparent",borderBottom:view===n.id?"3px solid #a0c030":"3px solid transparent",color:view===n.id?"#f0d060":"#2a4a00",cursor:"pointer"}},
+        h("div",{style:{fontSize:16}}),
+        h("div",{style:{fontSize:9,marginTop:1}}),
+        h("div",{style:{fontSize:16}}),
+        h("div",{style:{fontSize:9,marginTop:1,color:view===n.id?"#f0d060":"#4a6a20"}}),
+        h("span",{style:{fontSize:17}},n.icon),
+        h("div",{style:{fontSize:8,marginTop:1,color:view===n.id?"#f0d060":"#4a6a20"}}),
+        h("div",null,h("span",{style:{fontSize:16}},n.icon),h("div",{style:{fontSize:8,marginTop:0,color:view===n.id?"#f0d060":"#4a6a20"}},n.lbl))
+      ))
+    ),
+    h("div",{style:{maxWidth:720,margin:"0 auto",padding:"10px 10px 100px"}},
+      view==="races"&&h(RacesView,{state,me,update,isAdmin}),
+      view==="tips"&&h(TipsView,{state,me,update,isAdmin}),
+      view==="mybets"&&h(MyBetsView,{state,me,update}),
+      view==="sweep"&&h(SweepView,{state,me,update,isAdmin}),
+      view==="board"&&h(LeaderboardView,{state,me}),
+      view==="admin"&&isAdmin&&h(AdminView,{state,update})
+    )
+  );
+}
+
+/* ── NAV BUTTON (clean) ── */
+function NavBtn({n,active,onClick}){
+  return h("button",{onClick,style:{flex:"1 1 0",minWidth:0,padding:"7px 2px 5px",border:"none",background:active?"#1a2800":"transparent",borderBottom:active?"3px solid #a0c030":"3px solid transparent",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:1}},
+    h("span",{style:{fontSize:17}},n.icon),
+    h("div",{style:{fontSize:8,color:active?"#f0d060":"#4a6a20"}},n.lbl)
+  );
+}
+
+/* ── LOGIN ── */
+function Login({state,update,onLogin}){
+  const[name,setName]=useState("");
+  const[pin,setPin]=useState("");
+  const[sel,setSel]=useState(null);
+  const[err,setErr]=useState("");
+  const[shake,setShake]=useState(false);
+  const[boot,setBoot]=useState(false);
+  const[bPin,setBPin]=useState("");
+  const players=Object.values(state.players||{});
+
+  const tapPin=k=>{
+    if(k==="⌫"){setPin(p=>p.slice(0,-1));return;}
+    if(pin.length>=4)return;
+    const np=pin+k;setPin(np);
+    if(np.length===4){
+      const p=players.find(x=>x.id===sel&&x.pin===np);
+      if(p){onLogin(p);}
+      else{setShake(true);setErr("Wrong PIN");setTimeout(()=>{setPin("");setErr("");setShake(false);},900);}
+    }
+  };
+
+  const joinAsGuest=()=>{
+    if(!name.trim()){setErr("Enter your name");return;}
+    const id=uid();
+    const p={id,name:name.trim(),avatar:name.trim().slice(0,2).toUpperCase(),guest:true,stats:{tips:0,correct:0,profit:0}};
+    update(s=>({...s,players:{...(s.players||{}),[id]:p}}));
+    onLogin(p);
+  };
+
+  const createHost=()=>{
+    if(!name.trim()||bPin.length!==4){setErr("Name + 4-digit PIN required");return;}
+    const id=uid();
+    const p={id,name:name.trim(),pin:bPin,avatar:name.trim().slice(0,2).toUpperCase(),admin:true,stats:{tips:0,correct:0,profit:0}};
+    update(s=>({...s,players:{...(s.players||{}),[id]:p}}));
+    onLogin(p);
+  };
+
+  if(boot)return h("div",{style:{minHeight:"100vh",background:"#0d1500",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:20}},
+    h("div",{style:{fontSize:52,textAlign:"center",marginBottom:8}},"🏇"),
+    h("div",{style:{fontSize:18,fontStyle:"italic",color:"#f0d060",textAlign:"center",marginBottom:20}},"Host Setup"),
+    h("div",{style:{width:"100%",maxWidth:320,background:"#111d00",border:"1px solid #2a4000",borderRadius:12,padding:18}},
+      [{l:"Your Name",v:name,fn:v=>setName(v),t:"text",ph:"e.g. Dylan"},{l:"4-Digit PIN",v:bPin,fn:v=>setBPin(v.replace(/\D/g,"").slice(0,4)),t:"password",ph:"••••"}].map(({l,v,fn,t,ph})=>
+        h("div",{key:l,style:{marginBottom:10}},
+          h("div",{style:{fontSize:8,color:"#4a7000",letterSpacing:"0.2em",textTransform:"uppercase",marginBottom:4}},l),
+          h("input",{type:t,value:v,onChange:e=>fn(e.target.value),placeholder:ph,style:{width:"100%",background:"#0d1500",border:"1px solid #1a3000",borderRadius:6,color:"#e8d5a0",fontSize:13,padding:"8px 10px",outline:"none",textAlign:t==="password"?"center":"left",letterSpacing:t==="password"?"0.3em":"normal"}})
+        )
+      ),
+      err&&h("div",{style:{color:"#ee4040",fontSize:10,textAlign:"center",marginBottom:8}},err),
+      h("button",{onClick:createHost,style:{width:"100%",background:"linear-gradient(135deg,#2a5000,#1a3000)",border:"1px solid #6aaa00",color:"#e8d5a0",padding:11,borderRadius:8,fontSize:13,fontStyle:"italic",cursor:"pointer"}},"Create Host Account 🏇"),
+      h("button",{onClick:()=>setBoot(false),style:{width:"100%",marginTop:6,background:"transparent",border:"none",color:"#2a4000",fontSize:10,cursor:"pointer"}},"← Back")
+    )
+  );
+
+  return h("div",{style:{minHeight:"100vh",background:"#0d1500",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:20,backgroundImage:"radial-gradient(ellipse 80% 40% at 50% 0%,#1a2800,transparent 60%)"}},
+    h("div",{style:{textAlign:"center",marginBottom:20}},
+      h("div",{style:{fontSize:56,marginBottom:4}},"🏇"),
+      h("div",{style:{fontSize:9,letterSpacing:"0.7em",color:"#2a5000",textTransform:"uppercase",marginBottom:3}},"The Punters Club"),
+      h("div",{style:{fontSize:"clamp(20px,5vw,28px)",fontStyle:"italic",color:"#f0d060",textShadow:"0 0 40px rgba(160,192,48,.3)"}},"They're Off!")
+    ),
+    /* guest join */
+    h("div",{style:{width:"100%",maxWidth:400,background:"#111d00",border:"1px solid #2a4000",borderRadius:10,padding:"14px 16px",marginBottom:10}},
+      h("div",{style:{fontSize:8,color:"#4a7000",letterSpacing:"0.3em",textTransform:"uppercase",marginBottom:8}},"Join as Guest"),
+      h("div",{style:{display:"flex",gap:6}},
+        h("input",{value:name,onChange:e=>setName(e.target.value),onKeyDown:e=>e.key==="Enter"&&joinAsGuest(),placeholder:"Your name…",style:{flex:1,background:"#0d1500",border:"1px solid #1a3000",borderRadius:6,color:"#e8d5a0",fontSize:13,padding:"8px 10px",outline:"none"}}),
+        h("button",{onClick:joinAsGuest,style:{background:"linear-gradient(135deg,#2a5000,#1a3000)",border:"1px solid #6aaa00",color:"#e8d5a0",padding:"8px 14px",borderRadius:6,fontSize:12,fontStyle:"italic",cursor:"pointer"}},"Join 🏇")
+      ),
+      err&&!sel&&h("div",{style:{color:"#ee4040",fontSize:10,marginTop:5}},err)
+    ),
+    /* returning players */
+    players.filter(p=>!p.guest).length>0&&h("div",{style:{width:"100%",maxWidth:400}},
+      h("div",{style:{fontSize:8,color:"#2a4000",letterSpacing:"0.3em",textTransform:"uppercase",marginBottom:6}},"Returning Players"),
+      h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:5,marginBottom:sel?8:0}},
+        players.filter(p=>!p.guest).map(p=>h("button",{key:p.id,onClick:()=>{setSel(p.id);setPin("");setErr("");},style:{padding:"9px",background:sel===p.id?"#1a2800":"#111d00",border:"1px solid "+(sel===p.id?"#6aaa00":"#1a3000"),borderRadius:7,cursor:"pointer",display:"flex",alignItems:"center",gap:6}},
+          h("div",{style:{width:26,height:26,borderRadius:"50%",background:"#1a3000",border:"1px solid #2a5000",display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,color:"#e8d5a0",fontWeight:700,flexShrink:0}},p.avatar||"?"),
+          h("div",{style:{textAlign:"left"}},
+            h("div",{style:{fontSize:10,color:sel===p.id?"#f0d060":"#6a8a30"}},p.name),
+            p.admin&&h("div",{style:{fontSize:7,color:"#a0c030"}},"host")
+          )
+        ))
+      ),
+      sel&&h("div",{style:{animation:shake?"shake .4s":"none"}},
+        h("div",{style:{fontSize:8,color:"#4a7000",letterSpacing:"0.2em",textTransform:"uppercase",textAlign:"center",marginBottom:6}},"Enter PIN"),
+        h("div",{style:{display:"flex",gap:6,marginBottom:8}},
+          [0,1,2,3].map(i=>h("div",{key:i,style:{flex:1,height:40,background:"#111d00",border:"1px solid "+(pin.length>i?"#6aaa00":"#1a3000"),borderRadius:6,display:"flex",alignItems:"center",justifyContent:"center",fontSize:16,color:pin.length>i?"#f0d060":"#1a3000"}},pin.length>i?"●":"○"))
+        ),
+        h("div",{style:{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:4}},
+          [1,2,3,4,5,6,7,8,9,"",0,"⌫"].map((k,i)=>h("button",{key:i,onClick:()=>k!==""&&tapPin(String(k)),style:{height:42,background:k===""?"transparent":"#111d00",border:k===""?"none":"1px solid #1a3000",borderRadius:6,color:k==="⌫"?"#2a4000":"#a0c030",fontSize:k==="⌫"?16:18,cursor:k===""?"default":"pointer"}},k))
+        ),
+        err&&h("div",{style:{color:"#ee4040",fontSize:11,textAlign:"center",marginTop:5}},err)
+      )
+    ),
+    players.length===0&&h("button",{onClick:()=>setBoot(true),style:{marginTop:10,background:"transparent",border:"1px solid #2a4000",color:"#4a7000",padding:"7px 14px",borderRadius:6,fontSize:10,cursor:"pointer"}},"Set up host account")
+  );
+}
+
+/* ── RACES VIEW ── */
+function RacesView({state,me,update,isAdmin}){
+  const[loading,setLoading]=useState(false);
+  const[err,setErr]=useState("");
+  const[selRace,setSelRace]=useState(null);
+  const races=Object.values(state.races||{}).sort((a,b)=>a.off_time?.localeCompare(b.off_time||"")||0);
+
+  const loadRaces=async()=>{
+    setLoading(true);setErr("");
+    try{
+      const data=await racingFetch("/racecards/today");
+      const racecards=data.racecards||[];
+      const raceMap={};
+      racecards.forEach(r=>{
+        raceMap[r.race_id]={
+          id:r.race_id,
+          course:r.course,
+          off_time:r.off_time,
+          race_name:r.race_name||r.race,
+          distance:r.distance,
+          going:r.going,
+          race_class:r.race_class,
+          runners:(r.runners||[]).map((h,i)=>({
+            id:h.horse_id||uid(),
+            horse:h.horse,
+            number:h.number||i+1,
+            jockey:h.jockey,
+            trainer:h.trainer,
+            form:h.form||"",
+            odds:h.odds||"SP",
+            weight:h.weight,
+            age:h.age,
+            or:h.or,
+            rpr:h.rpr,
+            silk:i,
+          })),
+          result:null,
+          status:"upcoming",
+        };
+      });
+      update(s=>({...s,races:raceMap}));
+    }catch(e){
+      setErr("API Error: "+e.message+". Check browser console (F12) for details.");
+    }
+    setLoading(false);
+  };
+
+  const selectedRace=selRace?races.find(r=>r.id===selRace):null;
+  if(selectedRace)return h(RaceDetail,{race:selectedRace,state,me,update,isAdmin,onBack:()=>setSelRace(null)});
+
+  return h("div",{className:"fade"},
+    h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}},
+      h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.4em",textTransform:"uppercase"}},"Today's Races"),
+      h("button",{onClick:loadRaces,disabled:loading,style:{background:"linear-gradient(135deg,#2a5000,#1a3000)",border:"1px solid #6aaa00",color:"#e8d5a0",padding:"7px 13px",borderRadius:6,fontSize:10,fontStyle:"italic",cursor:loading?"default":"pointer",display:"flex",alignItems:"center",gap:5}},
+        loading&&h("div",{style:{width:10,height:10,border:"2px solid #4a7000",borderTopColor:"#a0c030",borderRadius:"50%",className:"spin",animation:"spin 1s linear infinite"}}),
+        loading?"Loading…":"🔄 Load Races"
+      )
+    ),
+    err&&h("div",{style:{background:"rgba(200,50,50,.08)",border:"1px solid rgba(200,50,50,.2)",borderRadius:7,padding:"9px 12px",marginBottom:9,fontSize:10,color:"#ee6060",fontStyle:"italic"}},err),
+    races.length===0&&!loading&&h("div",{style:{textAlign:"center",padding:"30px 20px",background:"#111d00",border:"1px solid #1a3000",borderRadius:10}},
+      h("div",{style:{fontSize:36,marginBottom:8}},"🏇"),
+      h("div",{style:{fontSize:13,fontStyle:"italic",color:"#4a7000",marginBottom:4}},"No races loaded yet"),
+      h("div",{style:{fontSize:10,color:"#2a4000"}},isAdmin?"Tap Load Races to fetch today's card":"Ask the host to load today's races")
+    ),
+    h("div",{style:{display:"flex",flexDirection:"column",gap:6}},
+      races.map(race=>{
+        const now=new Date();
+        const[h2,m2]=(race.off_time||"00:00").split(":").map(Number);
+        const raceTime=new Date();raceTime.setHours(h2,m2,0,0);
+        const minsTo=Math.round((raceTime-now)/60000);
+        const live=minsTo>=-5&&minsTo<=0;
+        const past=minsTo<-5;
+        const myTip=Object.values(state.tips||{}).find(t=>t.raceId===race.id&&t.userId===me.id);
+        return h("button",{key:race.id,onClick:()=>setSelRace(race.id),style:{background:live?"linear-gradient(135deg,#1a3000,#0d1a00)":"#111d00",border:"1px solid "+(live?"#6aaa00":past?"#1a2000":"#2a4000"),borderRadius:9,padding:"11px 13px",textAlign:"left",cursor:"pointer",width:"100%"}},
+          h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:4}},
+            h("div",null,
+              h("div",{style:{display:"flex",alignItems:"center",gap:6,marginBottom:2}},
+                live&&h("div",{style:{width:6,height:6,borderRadius:"50%",background:"#6aaa00",animation:"pulse 1s infinite",flexShrink:0}}),
+                h("div",{style:{fontSize:13,fontStyle:"italic",color:live?"#f0d060":past?"#3a5000":"#c0d870"}},(race.off_time||"")+" "+race.course)
+              ),
+              h("div",{style:{fontSize:10,color:"#4a6a20"}},(race.race_name||"")+(race.distance?" · "+race.distance:"")+(race.going?" · "+race.going:""))
+            ),
+            h("div",{style:{textAlign:"right"}},
+              live&&h("div",{style:{fontSize:8,background:"#1a3000",border:"1px solid #4aaa00",color:"#a0e030",padding:"2px 6px",borderRadius:3,marginBottom:2}},"🟢 LIVE"),
+              !live&&!past&&h("div",{style:{fontSize:9,color:minsTo<=30?"#f0a030":"#4a7000"}},minsTo<=0?"Now":minsTo+"m"),
+              past&&race.result&&h("div",{style:{fontSize:8,color:"#2a4a00"}},"✓ Result in"),
+              h("div",{style:{fontSize:8,color:"#2a4000"}},(race.runners||[]).length+" runners")
+            )
+          ),
+          myTip&&h("div",{style:{display:"flex",alignItems:"center",gap:4,marginTop:3}},
+            h("div",{style:{fontSize:8,color:"#4a7000"}},"Your tip:"),
+            h("div",{style:{fontSize:9,color:"#f0d060",fontStyle:"italic"}},myTip.horse),
+            myTip.correct===true&&h("div",{style:{fontSize:8,color:"#6aaa00"}},"✓ Won!"),
+            myTip.correct===false&&h("div",{style:{fontSize:8,color:"#aa4000"}},"✗")
+          )
+        );
+      })
+    )
+  );
+}
+
+/* ── RACE DETAIL ── */
+function RaceDetail({race,state,me,update,isAdmin,onBack}){
+  const[tab,setTab]=useState("card");
+  const[aiLoading,setAiLoading]=useState(false);
+  const[aiTips,setAiTips]=useState(state.races?.[race.id]?.aiTips||null);
+  const myTip=Object.values(state.tips||{}).find(t=>t.raceId===race.id&&t.userId===me.id);
+
+  const placeTip=(runner)=>{
+    if(myTip){if(!confirm("Change your tip to "+runner.horse+"?"))return;}
+    const id=uid();
+    update(s=>({...s,tips:{...(s.tips||{}),[id]:{id,raceId:race.id,userId:me.id,userName:me.name,horse:runner.horse,horseId:runner.id,odds:runner.odds,placed:Date.now(),correct:null}}}));
+  };
+
+  const fetchAiTips=async()=>{
+    setAiLoading(true);
+    try{
+      // Call Claude via the Anthropic API for tips
+      const runners=race.runners||[];
+      const prompt=`You are an expert horse racing tipster. Analyse this race and give concise expert tips for each runner.
+
+Race: ${race.race_name||race.course}
+Course: ${race.course} | Distance: ${race.distance||"?"} | Going: ${race.going||"unknown"} | Class: ${race.race_class||"?"}
+
+Runners:
+${runners.map(r=>`#${r.number} ${r.horse} | Jockey: ${r.jockey||"?"} | Trainer: ${r.trainer||"?"} | Form: ${r.form||"?"} | OR: ${r.or||"?"} | Odds: ${r.odds||"SP"}`).join("\n")}
+
+For each horse give: a 1-sentence expert assessment, a star rating 1-5, and a verdict (NAP / Each Way / Avoid / Watch).
+Also give an overall race verdict with your top 3 picks.
+Respond ONLY in JSON: {"horses":{"<horse_name>":{"stars":3,"verdict":"Each Way","tip":"..."}},"raceTip":{"nap":"<name>","eachWay":"<name>","avoid":"<name>","summary":"..."}}`;
+
+      const res=await fetch("https://api.anthropic.com/v1/messages",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+          model:"claude-sonnet-4-20250514",
+          max_tokens:1000,
+          system:"You are a professional horse racing analyst. Always respond in valid JSON only, no markdown.",
+          messages:[{role:"user",content:prompt}]
+        })
+      });
+      const data=await res.json();
+      const text=data.content?.[0]?.text||"{}";
+      const tips=JSON.parse(text.replace(/```json|```/g,"").trim());
+      setAiTips(tips);
+      update(s=>({...s,races:{...(s.races||{}),[race.id]:{...s.races[race.id],aiTips:tips}}}));
+    }catch(e){console.error(e);}
+    setAiLoading(false);
+  };
+
+  const setResult=(runnerId,pos)=>{
+    const runner=race.runners.find(r=>r.id===runnerId);
+    if(!runner)return;
+    update(s=>{
+      const updatedRace={...s.races[race.id]};
+      updatedRace.result={...(updatedRace.result||{}),[pos]:runnerId};
+      updatedRace.status="result";
+      // Mark tips correct/incorrect
+      const updatedTips={...(s.tips||{})};
+      Object.values(updatedTips).forEach(t=>{
+        if(t.raceId===race.id){
+          updatedTips[t.id]={...t,correct:t.horseId===runnerId||(pos<=3&&t.horseId===runnerId)};
+          if(pos===1&&t.horseId===runnerId){updatedTips[t.id].correct=true;}
+          else if(pos===1){updatedTips[t.id].correct=false;}
+        }
+      });
+      // Update player stats
+      const updatedPlayers={...s.players};
+      Object.values(updatedTips).forEach(t=>{
+        if(t.raceId===race.id&&t.correct!==null&&s.tips?.[t.id]?.correct===null){
+          const p=updatedPlayers[t.userId];
+          if(p){updatedPlayers[t.userId]={...p,stats:{...(p.stats||{}),tips:(p.stats?.tips||0)+1,correct:(p.stats?.correct||0)+(t.correct?1:0)}};}
+        }
+      });
+      return{...s,races:{...s.races,[race.id]:updatedRace},tips:updatedTips,players:updatedPlayers};
+    });
+  };
+
+  const runners=race.runners||[];
+  const existingAiTips=aiTips||state.races?.[race.id]?.aiTips;
+
+  return h("div",{className:"fade"},
+    h("div",{style:{display:"flex",alignItems:"center",gap:8,marginBottom:10}},
+      h("button",{onClick:onBack,style:{background:"transparent",border:"1px solid #1a3000",color:"#4a7000",fontSize:11,padding:"4px 9px",borderRadius:5,cursor:"pointer"}},"← Back"),
+      h("div",{style:{flex:1}},
+        h("div",{style:{fontSize:14,fontStyle:"italic",color:"#f0d060"}},(race.off_time||"")+" — "+race.course),
+        h("div",{style:{fontSize:9,color:"#4a7000"}},(race.race_name||"")+" · "+(race.distance||"")+" · "+(race.going||""))
+      )
+    ),
+    /* result banner */
+    race.result?.["1"]&&h("div",{style:{background:"linear-gradient(135deg,#1a2800,#0d1500)",border:"1px solid #4a7000",borderRadius:8,padding:"8px 12px",marginBottom:10}},
+      h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.3em",textTransform:"uppercase",marginBottom:4}},"Result"),
+      [1,2,3].map(pos=>{
+        const rId=race.result?.[pos];
+        const r=runners.find(x=>x.id===rId);
+        return r?h("div",{key:pos,style:{display:"flex",alignItems:"center",gap:6,marginBottom:2}},
+          h("div",{style:{width:18,height:18,borderRadius:"50%",background:pos===1?"#f0d060":pos===2?"#aaa":"#cd7f32",display:"flex",alignItems:"center",justifyContent:"center",fontSize:9,fontWeight:700,color:"#000",flexShrink:0}},pos),
+          h("div",{style:{fontSize:11,fontStyle:"italic",color:pos===1?"#f0d060":"#a0b860"}},r.horse),
+          h("div",{style:{fontSize:9,color:"#4a7000"}},fmtOdds(r.odds))
+        ):null;
+      })
+    ),
+    /* tabs */
+    h("div",{style:{display:"flex",background:"#111d00",border:"1px solid #1a3000",borderRadius:7,overflow:"hidden",marginBottom:10}},
+      [{id:"card",l:"🃏 Card"},{id:"tips",l:"🎯 AI Tips"},{id:"tip",l:"✋ My Tip"},...(isAdmin?[{id:"result",l:"📋 Result"}]:[])].map(t=>
+        h("button",{key:t.id,onClick:()=>setTab(t.id),style:{flex:1,padding:"8px 3px",border:"none",background:tab===t.id?"#1a3000":"transparent",color:tab===t.id?"#f0d060":"#2a4a00",fontSize:9,cursor:"pointer",borderBottom:tab===t.id?"2px solid #a0c030":"2px solid transparent"}},t.l)
+      )
+    ),
+    /* RACE CARD */
+    tab==="card"&&h("div",null,
+      runners.map((r,i)=>h("div",{key:r.id,style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:8,padding:"9px 11px",marginBottom:5}},
+        h("div",{style:{display:"flex",alignItems:"flex-start",gap:8}},
+          h("div",{style:{display:"flex",flexDirection:"column",alignItems:"center",gap:3,flexShrink:0}},
+            h("div",{style:{width:24,height:24,borderRadius:"50%",background:silkColor(i),display:"flex",alignItems:"center",justifyContent:"center",fontSize:9,fontWeight:700,color:"#fff"}},r.number||i+1),
+            h("div",{className:"odds-badge"},fmtOdds(r.odds))
+          ),
+          h("div",{style:{flex:1,minWidth:0}},
+            h("div",{style:{fontSize:13,fontStyle:"italic",color:"#f0d060",marginBottom:2}},r.horse),
+            h("div",{style:{fontSize:9,color:"#6a8a30",marginBottom:3}},(r.jockey?"J: "+r.jockey:"")+(r.trainer?" · T: "+r.trainer:"")),
+            h("div",{style:{display:"flex",gap:4,alignItems:"center",flexWrap:"wrap"}},
+              r.age&&h("div",{style:{fontSize:8,color:"#2a4a00"}},"Age: "+r.age),
+              r.or&&h("div",{style:{fontSize:8,color:"#2a4a00"}},"OR: "+r.or),
+              r.rpr&&h("div",{style:{fontSize:8,color:"#2a4a00"}},"RPR: "+r.rpr),
+              r.form&&h("div",{style:{display:"flex",gap:1,marginLeft:2}},
+                r.form.split("").slice(-6).map((f,j)=>h("span",{key:j},formDot(f)))
+              )
+            )
+          ),
+          myTip?.horseId===r.id&&h("div",{style:{fontSize:9,background:"#1a3000",border:"1px solid #4a7000",color:"#a0c030",padding:"2px 5px",borderRadius:3,flexShrink:0}},"✓ Tipped")
+        )
+      ))
+    ),
+    /* AI TIPS */
+    tab==="tips"&&h("div",null,
+      !existingAiTips&&h("div",{style:{textAlign:"center",padding:"20px"}},
+        h("div",{style:{fontSize:32,marginBottom:8}},"🤖"),
+        h("div",{style:{fontSize:12,fontStyle:"italic",color:"#4a7000",marginBottom:14}},"Get AI expert analysis for this race"),
+        h("button",{onClick:fetchAiTips,disabled:aiLoading,style:{background:"linear-gradient(135deg,#2a5000,#1a3000)",border:"1px solid #6aaa00",color:"#e8d5a0",padding:"10px 20px",borderRadius:8,fontSize:12,fontStyle:"italic",cursor:aiLoading?"default":"pointer",display:"inline-flex",alignItems:"center",gap:6}},
+          aiLoading&&h("div",{style:{width:12,height:12,border:"2px solid #4a7000",borderTopColor:"#a0c030",borderRadius:"50%",animation:"spin 1s linear infinite"}}),
+          aiLoading?"Analysing the field…":"🧠 Get AI Tips"
+        )
+      ),
+      existingAiTips&&h("div",null,
+        /* race verdict */
+        existingAiTips.raceTip&&h("div",{style:{background:"linear-gradient(135deg,#1a2800,#0d1500)",border:"1px solid #4a7000",borderRadius:9,padding:"12px 14px",marginBottom:10}},
+          h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.4em",textTransform:"uppercase",marginBottom:8}},"Race Verdict"),
+          h("div",{style:{display:"flex",gap:6,marginBottom:7,flexWrap:"wrap"}},
+            existingAiTips.raceTip.nap&&h("div",{style:{background:"#1a2800",border:"1px solid #6aaa00",borderRadius:5,padding:"4px 8px"}},
+              h("div",{style:{fontSize:7,color:"#4a7000",textTransform:"uppercase",letterSpacing:"0.2em"}},"NAP"),
+              h("div",{style:{fontSize:12,fontStyle:"italic",color:"#f0d060"}},existingAiTips.raceTip.nap)
+            ),
+            existingAiTips.raceTip.eachWay&&h("div",{style:{background:"#1a1a00",border:"1px solid #8a8a00",borderRadius:5,padding:"4px 8px"}},
+              h("div",{style:{fontSize:7,color:"#6a6a00",textTransform:"uppercase",letterSpacing:"0.2em"}},"Each Way"),
+              h("div",{style:{fontSize:12,fontStyle:"italic",color:"#e0d060"}},existingAiTips.raceTip.eachWay)
+            ),
+            existingAiTips.raceTip.avoid&&h("div",{style:{background:"#1a0000",border:"1px solid #6a1000",borderRadius:5,padding:"4px 8px"}},
+              h("div",{style:{fontSize:7,color:"#6a2000",textTransform:"uppercase",letterSpacing:"0.2em"}},"Avoid"),
+              h("div",{style:{fontSize:12,fontStyle:"italic",color:"#c06040"}},existingAiTips.raceTip.avoid)
+            )
+          ),
+          existingAiTips.raceTip.summary&&h("div",{style:{fontSize:10,color:"#6a8a30",fontStyle:"italic",lineHeight:1.5}},existingAiTips.raceTip.summary)
+        ),
+        /* per horse */
+        runners.map(r=>{
+          const tip=existingAiTips.horses?.[r.horse];
+          if(!tip)return null;
+          const stars=tip.stars||0;
+          const verdictColor={NAP:"#a0e030","Each Way":"#e0d060",Watch:"#a0a0e0",Avoid:"#e06040"}[tip.verdict]||"#6a8a30";
+          return h("div",{key:r.id,style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:8,padding:"9px 11px",marginBottom:5}},
+            h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:4}},
+              h("div",{style:{display:"flex",alignItems:"center",gap:7}},
+                h("div",{style:{width:22,height:22,borderRadius:"50%",background:silkColor(r.silk||0),display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,fontWeight:700,color:"#fff",flexShrink:0}},r.number||"?"),
+                h("div",{style:{fontSize:12,fontStyle:"italic",color:"#f0d060"}},r.horse)
+              ),
+              h("div",{style:{textAlign:"right"}},
+                h("div",{style:{fontSize:8,color:verdictColor,fontWeight:700,marginBottom:2}},tip.verdict),
+                h("div",null,[...Array(5)].map((_,i)=>h("span",{key:i,style:{fontSize:11,color:i<stars?"#f0d060":"#1a3000"}},"★")))
+              )
+            ),
+            h("div",{style:{fontSize:10,color:"#8a9a60",fontStyle:"italic",lineHeight:1.5}},tip.tip)
+          );
+        }),
+        h("button",{onClick:fetchAiTips,disabled:aiLoading,style:{width:"100%",marginTop:6,background:"transparent",border:"1px solid #1a3000",color:"#2a4a00",padding:"6px",borderRadius:6,fontSize:9,cursor:"pointer"}},"🔄 Refresh Analysis")
+      )
+    ),
+    /* MY TIP */
+    tab==="tip"&&h("div",null,
+      myTip&&h("div",{style:{background:"linear-gradient(135deg,#1a2800,#0d1500)",border:"1px solid #4a7000",borderRadius:8,padding:"10px 12px",marginBottom:10,textAlign:"center"}},
+        h("div",{style:{fontSize:9,color:"#4a7000",letterSpacing:"0.2em",textTransform:"uppercase",marginBottom:4}},"Your Tip"),
+        h("div",{style:{fontSize:18,fontStyle:"italic",color:"#f0d060",marginBottom:2}},myTip.horse),
+        h("div",{style:{fontSize:10,color:"#6a8a30"}},"Odds: "+fmtOdds(myTip.odds)),
+        myTip.correct===true&&h("div",{style:{marginTop:6,fontSize:13,color:"#6aaa00"}},"✓ Winner!"),
+        myTip.correct===false&&h("div",{style:{marginTop:6,fontSize:12,color:"#aa4000"}},"✗ Unlucky")
+      ),
+      h("div",{style:{fontSize:8,color:"#2a4a00",letterSpacing:"0.3em",textTransform:"uppercase",marginBottom:7}},myTip?"Change Tip:":"Pick Your Tip:"),
+      runners.map((r,i)=>h("button",{key:r.id,onClick:()=>placeTip(r),style:{width:"100%",background:myTip?.horseId===r.id?"linear-gradient(135deg,#1a3000,#0d1a00)":"#111d00",border:"1px solid "+(myTip?.horseId===r.id?"#6aaa00":"#1a3000"),borderRadius:7,padding:"9px 11px",marginBottom:5,textAlign:"left",cursor:"pointer",display:"flex",alignItems:"center",gap:8}},
+        h("div",{style:{width:22,height:22,borderRadius:"50%",background:silkColor(i),display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,fontWeight:700,color:"#fff",flexShrink:0}},r.number||i+1),
+        h("div",{style:{flex:1}},
+          h("div",{style:{fontSize:12,fontStyle:"italic",color:myTip?.horseId===r.id?"#f0d060":"#c0d870"}},r.horse),
+          h("div",{style:{fontSize:8,color:"#4a6a20"}},(r.jockey||"")+(r.form?" · Form: "+r.form:""))
+        ),
+        h("div",{className:"odds-badge"},fmtOdds(r.odds)),
+        myTip?.horseId===r.id&&h("div",{style:{fontSize:9,color:"#6aaa00",marginLeft:4}},"✓")
+      ))
+    ),
+    /* RESULT (admin) */
+    tab==="result"&&isAdmin&&h("div",null,
+      h("div",{style:{fontSize:9,color:"#4a7000",fontStyle:"italic",marginBottom:10}},"Set finishing positions to record the result and auto-mark all tips."),
+      [1,2,3].map(pos=>h("div",{key:pos,style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:8,padding:"10px 12px",marginBottom:7}},
+        h("div",{style:{display:"flex",alignItems:"center",gap:6,marginBottom:7}},
+          h("div",{style:{width:22,height:22,borderRadius:"50%",background:pos===1?"#f0d060":pos===2?"#aaa":"#cd7f32",display:"flex",alignItems:"center",justifyContent:"center",fontSize:9,fontWeight:700,color:"#000"}}),
+          h("div",{style:{fontSize:11,color:"#a0b860"}},pos===1?"Winner":pos===2?"2nd":"3rd"),
+          race.result?.[pos]&&h("div",{style:{fontSize:10,fontStyle:"italic",color:"#f0d060",marginLeft:4}},runners.find(r=>r.id===race.result[pos])?.horse||"")
+        ),
+        h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4}},
+          runners.map(r=>h("button",{key:r.id,onClick:()=>setResult(r.id,pos),style:{padding:"6px 8px",background:race.result?.[pos]===r.id?"#1a3000":"#0d1500",border:"1px solid "+(race.result?.[pos]===r.id?"#6aaa00":"#1a2000"),borderRadius:5,color:race.result?.[pos]===r.id?"#f0d060":"#4a6a20",fontSize:9,cursor:"pointer",fontStyle:"italic",textAlign:"left"}},r.horse))
+        )
+      ))
+    )
+  );
+}
+
+/* ── TIPS LEADERBOARD ── */
+function TipsView({state,me,update,isAdmin}){
+  const races=Object.values(state.races||{});
+  const tips=Object.values(state.tips||{});
+  const players=Object.values(state.players||{});
+
+  const standings=players.map(p=>{
+    const myTips=tips.filter(t=>t.userId===p.id);
+    const settled=myTips.filter(t=>t.correct!==null);
+    const correct=settled.filter(t=>t.correct===true).length;
+    const pct=settled.length?Math.round(100*correct/settled.length):0;
+    return{...p,tipCount:myTips.length,correct,settled:settled.length,pct};
+  }).filter(p=>p.tipCount>0).sort((a,b)=>b.correct-a.correct||(b.pct-a.pct));
+
+  const upcoming=races.filter(r=>!r.result);
+  const settled=races.filter(r=>r.result?.["1"]);
+
+  return h("div",{className:"fade"},
+    standings.length>0&&h("div",{style:{marginBottom:12}},
+      h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.4em",textTransform:"uppercase",marginBottom:7}},"Tipping Standings"),
+      standings.map((p,i)=>h("div",{key:p.id,style:{background:p.id===me.id?"linear-gradient(135deg,#1a2800,#0d1500)":"#111d00",border:"1px solid "+(p.id===me.id?"#4a7000":"#1a3000"),borderRadius:8,padding:"8px 11px",marginBottom:4,display:"flex",alignItems:"center",gap:8}},
+        h("div",{style:{fontSize:i<3?16:11,color:i===0?"#f0d060":i===1?"#c0c0c0":i===2?"#cd7f32":"#2a4a00",minWidth:20,textAlign:"center"}},i===0?"🥇":i===1?"🥈":i===2?"🥉":i+1),
+        h("div",{style:{width:26,height:26,borderRadius:"50%",background:"#1a3000",border:"1px solid #2a5000",display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,color:"#e8d5a0",fontWeight:700,flexShrink:0}},p.avatar||"?"),
+        h("div",{style:{flex:1}},
+          h("div",{style:{fontSize:11,fontStyle:"italic",color:"#e8d5a0"}},p.name),
+          h("div",{style:{fontSize:8,color:"#2a4a00"}},p.correct+" wins from "+p.settled+" tips")
+        ),
+        h("div",{style:{textAlign:"right"}},
+          h("div",{style:{fontSize:18,fontStyle:"italic",color:"#a0c030"}}),
+          h("div",{style:{fontSize:16,fontStyle:"italic",color:p.pct>=50?"#6aaa00":"#aa6000"}}),
+          h("div",{style:{fontSize:14,fontStyle:"italic",color:p.pct>=50?"#6aaa00":"#aa6000"}},p.pct+"%"),
+          h("div",{style:{fontSize:7,color:"#1a4000"}},p.correct+" correct")
+        )
+      ))
+    ),
+    settled.length>0&&h("div",{style:{marginBottom:10}},
+      h("div",{style:{fontSize:7,color:"#2a4a00",letterSpacing:"0.3em",textTransform:"uppercase",marginBottom:6}},"Results"),
+      settled.map(race=>{
+        const winner=race.runners?.find(r=>r.id===race.result["1"]);
+        const raceTips=tips.filter(t=>t.raceId===race.id);
+        const correct=raceTips.filter(t=>t.correct).length;
+        return h("div",{key:race.id,style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:7,padding:"8px 10px",marginBottom:4}},
+          h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center"}},
+            h("div",null,
+              h("div",{style:{fontSize:10,fontStyle:"italic",color:"#c0d870"}},(race.off_time||"")+" "+race.course),
+              winner&&h("div",{style:{fontSize:9,color:"#f0d060"}},"🏆 "+winner.horse+" ("+fmtOdds(winner.odds)+")")
+            ),
+            h("div",{style:{textAlign:"right"}},
+              h("div",{style:{fontSize:9,color:correct>0?"#6aaa00":"#2a4a00"}}),
+              h("div",{style:{fontSize:9,color:correct>0?"#6aaa00":"#2a4a00"}},correct+"/"+raceTips.length+" tipped winner")
+            )
+          )
+        );
+      })
+    ),
+    upcoming.length===0&&standings.length===0&&h("div",{style:{textAlign:"center",padding:"30px 20px"}},
+      h("div",{style:{fontSize:32,marginBottom:8}},"🎯"),
+      h("div",{style:{fontSize:12,fontStyle:"italic",color:"#2a4a00"}},"Load races and make your tips to appear here")
+    )
+  );
+}
+
+/* ── MY BETS ── */
+function MyBetsView({state,me,update}){
+  const[form,setForm]=useState({horse:"",race:"",bookie:"",stake:"",odds:"",type:"Win"});
+  const[showAdd,setShowAdd]=useState(false);
+  const myBets=Object.values(state.bets||{}).filter(b=>b.userId===me.id).sort((a,b)=>b.ts-a.ts);
+  const settled=myBets.filter(b=>b.result!==null&&b.result!==undefined);
+  const open=myBets.filter(b=>b.result===null||b.result===undefined);
+  const totalStaked=myBets.reduce((a,b)=>a+(b.stake||0),0);
+  const totalReturn=settled.reduce((a,b)=>a+(b.returns||0),0);
+  const totalStakedSettled=settled.reduce((a,b)=>a+(b.stake||0),0);
+  const pl=totalReturn-totalStakedSettled;
+
+  const addBet=()=>{
+    if(!form.horse||!form.stake||!form.odds){alert("Horse, stake and odds required");return;}
+    const id=uid();
+    const stake=parseFloat(form.stake)||0;
+    const odds=parseFloat(form.odds)||0;
+    update(s=>({...s,bets:{...(s.bets||{}),[id]:{id,userId:me.id,userName:me.name,...form,stake,odds,ts:Date.now(),result:null,returns:null}}}));
+    setForm({horse:"",race:"",bookie:"",stake:"",odds:"",type:"Win"});
+    setShowAdd(false);
+  };
+
+  const settle=(betId,won)=>{
+    const bet=state.bets[betId];if(!bet)return;
+    const returns=won?(bet.stake*(bet.odds+1)):0;
+    update(s=>({...s,bets:{...s.bets,[betId]:{...bet,result:won?"won":"lost",returns}}}));
+  };
+
+  return h("div",{className:"fade"},
+    /* P&L summary */
+    h("div",{style:{background:"linear-gradient(135deg,#1a2800,#0d1500)",border:"1px solid #2a5000",borderRadius:10,padding:"12px 14px",marginBottom:10,display:"flex",justifyContent:"space-around",textAlign:"center"}},
+      [{l:"Staked",v:fmtMoney(totalStaked),c:"#e8d5a0"},{l:"Returns",v:fmtMoney(totalReturn),c:"#e8d5a0"},{l:"P&L",v:(pl>=0?"+":"")+fmtMoney(pl),c:pl>=0?"#6aaa00":"#cc4400"},{l:"Open Bets",v:open.length,c:"#f0d060"}].map(({l,v,c})=>
+        h("div",{key:l},
+          h("div",{style:{fontSize:16,fontStyle:"italic",color:c}},v),
+          h("div",{style:{fontSize:7,color:"#2a4a00",letterSpacing:"0.15em",textTransform:"uppercase",marginTop:2}},l)
+        )
+      )
+    ),
+    h("button",{onClick:()=>setShowAdd(v=>!v),style:{width:"100%",background:"linear-gradient(135deg,#2a5000,#1a3000)",border:"1px solid #6aaa00",color:"#e8d5a0",padding:"9px",borderRadius:8,fontSize:11,fontStyle:"italic",cursor:"pointer",marginBottom:10}},showAdd?"Cancel":"+ Log a Bet"),
+    showAdd&&h("div",{style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:9,padding:"12px 13px",marginBottom:10}},
+      h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:7,marginBottom:7}},
+        [{l:"Horse",k:"horse",t:"text",ph:"Horse name"},{l:"Race / Course",k:"race",t:"text",ph:"e.g. Cheltenham 3:30"},{l:"Bookie",k:"bookie",t:"text",ph:"e.g. Paddy Power"},{l:"Stake (€)",k:"stake",t:"number",ph:"e.g. 10"}].map(({l,k,t,ph})=>
+          h("div",{key:k},
+            h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.15em",textTransform:"uppercase",marginBottom:3}},l),
+            h("input",{type:t,value:form[k],onChange:e=>setForm(f=>({...f,[k]:e.target.value})),placeholder:ph,style:{width:"100%",background:"#0d1500",border:"1px solid #1a3000",borderRadius:5,color:"#e8d5a0",fontSize:11,padding:"6px 8px",outline:"none"}})
+          )
+        )
+      ),
+      h("div",{style:{display:"flex",gap:6,marginBottom:8}},
+        h("div",{style:{flex:1}},
+          h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.15em",textTransform:"uppercase",marginBottom:3}},"Odds (decimal)"),
+          h("input",{type:"number",step:"0.1",value:form.odds,onChange:e=>setForm(f=>({...f,odds:e.target.value})),placeholder:"e.g. 5.0",style:{width:"100%",background:"#0d1500",border:"1px solid #1a3000",borderRadius:5,color:"#e8d5a0",fontSize:11,padding:"6px 8px",outline:"none"}})
+        ),
+        h("div",{style:{flex:1}},
+          h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.15em",textTransform:"uppercase",marginBottom:3}},"Type"),
+          h("select",{value:form.type,onChange:e=>setForm(f=>({...f,type:e.target.value})),style:{width:"100%",background:"#0d1500",border:"1px solid #1a3000",borderRadius:5,color:"#e8d5a0",fontSize:11,padding:"6px 8px",outline:"none"}},
+            ["Win","Each Way","Place","Forecast","Accumulator"].map(t=>h("option",{key:t,value:t},t))
+          )
+        )
+      ),
+      h("button",{onClick:addBet,style:{width:"100%",background:"#1a3000",border:"1px solid #4a7000",color:"#e8d5a0",padding:"8px",borderRadius:7,fontSize:11,fontStyle:"italic",cursor:"pointer"}},"Add Bet 💰")
+    ),
+    open.length>0&&h("div",{style:{marginBottom:10}},
+      h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.3em",textTransform:"uppercase",marginBottom:6}},"Open Bets"),
+      open.map(b=>h("div",{key:b.id,style:{background:"#111d00",border:"1px solid #2a4000",borderRadius:8,padding:"9px 11px",marginBottom:5}},
+        h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:5}},
+          h("div",null,
+            h("div",{style:{fontSize:12,fontStyle:"italic",color:"#f0d060"}},b.horse),
+            h("div",{style:{fontSize:9,color:"#4a6a20"}},(b.race||"")+(b.bookie?" · "+b.bookie:"")),
+            h("div",{style:{fontSize:9,color:"#6a8a30"}},(b.type||"Win")+" @ "+b.odds+" · Stake: "+fmtMoney(b.stake))
+          ),
+          h("div",{style:{textAlign:"right"}},
+            h("div",{style:{fontSize:8,color:"#2a4a00"}},"Potential"),
+            h("div",{style:{fontSize:13,fontStyle:"italic",color:"#a0c030"}}),
+            h("div",{style:{fontSize:12,fontStyle:"italic",color:"#a0c030"}},fmtMoney(b.stake*(b.odds||1)))
+          )
+        ),
+        h("div",{style:{display:"flex",gap:5}},
+          h("button",{onClick:()=>settle(b.id,true),style:{flex:1,background:"#0d2000",border:"1px solid #2a6000",color:"#6aaa00",padding:"6px",borderRadius:5,fontSize:10,cursor:"pointer"}},"✓ Won"),
+          h("button",{onClick:()=>settle(b.id,false),style:{flex:1,background:"#200d00",border:"1px solid #601000",color:"#aa4000",padding:"6px",borderRadius:5,fontSize:10,cursor:"pointer"}},"✗ Lost")
+        )
+      ))
+    ),
+    settled.length>0&&h("div",null,
+      h("div",{style:{fontSize:7,color:"#2a4a00",letterSpacing:"0.3em",textTransform:"uppercase",marginBottom:6}},"Settled"),
+      settled.map(b=>h("div",{key:b.id,style:{background:"#0d1500",border:"1px solid "+(b.result==="won"?"#1a4000":"#2a1000"),borderRadius:7,padding:"8px 10px",marginBottom:4,display:"flex",justifyContent:"space-between",alignItems:"center"}},
+        h("div",null,
+          h("div",{style:{fontSize:11,fontStyle:"italic",color:b.result==="won"?"#f0d060":"#6a4020"}},b.horse),
+          h("div",{style:{fontSize:8,color:"#2a4a00"}},(b.race||"")+" · "+fmtMoney(b.stake)+" @ "+b.odds)
+        ),
+        h("div",{style:{textAlign:"right"}},
+          h("div",{style:{fontSize:12,fontStyle:"italic",color:b.result==="won"?"#6aaa00":"#aa3000"}},b.result==="won"?"+"+fmtMoney((b.returns||0)-b.stake):"-"+fmtMoney(b.stake))
+        )
+      ))
+    )
+  );
+}
+
+/* ── SWEEPSTAKE ── */
+function SweepView({state,me,update,isAdmin}){
+  const[selRace,setSelRace]=useState("");
+  const[stake,setStake]=useState("5");
+  const races=Object.values(state.races||{});
+  const sweeps=Object.values(state.sweepstakes||{});
+  const activeSweep=sweeps.find(s=>s.status==="open"||s.status==="drawn");
+
+  const createSweep=()=>{
+    if(!selRace){alert("Select a race");return;}
+    const race=races.find(r=>r.id===selRace);if(!race)return;
+    const id=uid();
+    update(s=>({...s,sweepstakes:{...(s.sweepstakes||{}),[id]:{id,raceId:selRace,raceName:(race.off_time||"")+" "+race.course,stake:parseFloat(stake)||5,entries:{},status:"open",createdAt:Date.now()}}}));
+  };
+
+  const enterSweep=(sweepId)=>{
+    const sweep=state.sweepstakes?.[sweepId];if(!sweep)return;
+    if(sweep.entries?.[me.id]){alert("You're already in!");return;}
+    update(s=>({...s,sweepstakes:{...s.sweepstakes,[sweepId]:{...sweep,entries:{...(sweep.entries||{}),[me.id]:{userId:me.id,name:me.name,horse:null,drawn:false}}}}}));
+  };
+
+  const drawHorses=(sweepId)=>{
+    const sweep=state.sweepstakes?.[sweepId];if(!sweep)return;
+    const race=races.find(r=>r.id===sweep.raceId);if(!race)return;
+    const entrants=Object.keys(sweep.entries||{});
+    if(entrants.length<2){alert("Need at least 2 players");return;}
+    const runners=[...(race.runners||[])].sort(()=>Math.random()-.5);
+    const updatedEntries={...sweep.entries};
+    entrants.forEach((uid,i)=>{
+      updatedEntries[uid]={...updatedEntries[uid],horse:runners[i%runners.length]?.horse||"TBC",drawn:true};
+    });
+    update(s=>({...s,sweepstakes:{...s.sweepstakes,[sweepId]:{...sweep,entries:updatedEntries,status:"drawn"}}}));
+  };
+
+  const settleResult=(sweepId)=>{
+    const sweep=state.sweepstakes?.[sweepId];if(!sweep)return;
+    const race=races.find(r=>r.id===sweep.raceId);
+    if(!race?.result?.[1]){alert("Set the race result first in the Races tab");return;}
+    const winner=race.runners?.find(r=>r.id===race.result[1]);if(!winner)return;
+    const winnerEntry=Object.values(sweep.entries||{}).find(e=>e.horse===winner.horse);
+    const pot=(Object.keys(sweep.entries||{}).length)*(sweep.stake||5);
+    update(s=>({...s,sweepstakes:{...s.sweepstakes,[sweepId]:{...sweep,status:"settled",winner:winnerEntry?.userId||null,winnerName:winnerEntry?.name||"Unclaimed",winningHorse:winner.horse,pot}}}));
+  };
+
+  return h("div",{className:"fade"},
+    isAdmin&&!activeSweep&&h("div",{style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:9,padding:"12px 13px",marginBottom:10}},
+      h("div",{style:{fontSize:8,color:"#4a7000",letterSpacing:"0.3em",textTransform:"uppercase",marginBottom:8}},"Create Sweepstake"),
+      h("div",{style:{marginBottom:7}},
+        h("div",{style:{fontSize:8,color:"#2a4a00",marginBottom:3}},"Select Race"),
+        h("select",{value:selRace,onChange:e=>setSelRace(e.target.value),style:{width:"100%",background:"#0d1500",border:"1px solid #1a3000",borderRadius:5,color:"#e8d5a0",fontSize:11,padding:"7px 8px",outline:"none"}},
+          h("option",{value:""},"— pick a race —"),
+          races.map(r=>h("option",{key:r.id,value:r.id},(r.off_time||"")+" "+r.course+" — "+r.race_name))
+        )
+      ),
+      h("div",{style:{display:"flex",gap:6,alignItems:"flex-end"}},
+        h("div",{style:{flex:1}},
+          h("div",{style:{fontSize:8,color:"#2a4a00",marginBottom:3}},"Stake per person (€)"),
+          h("input",{type:"number",value:stake,onChange:e=>setStake(e.target.value),style:{width:"100%",background:"#0d1500",border:"1px solid #1a3000",borderRadius:5,color:"#e8d5a0",fontSize:12,padding:"7px 8px",outline:"none"}})
+        ),
+        h("button",{onClick:createSweep,style:{background:"linear-gradient(135deg,#2a5000,#1a3000)",border:"1px solid #6aaa00",color:"#e8d5a0",padding:"8px 14px",borderRadius:6,fontSize:11,fontStyle:"italic",cursor:"pointer"}},"Create 🎰")
+      )
+    ),
+    activeSweep&&h("div",{style:{background:"linear-gradient(135deg,#1a2800,#0d1500)",border:"1px solid #4a7000",borderRadius:10,padding:"13px 14px",marginBottom:10}},
+      h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}},
+        h("div",null,
+          h("div",{style:{fontSize:7,color:"#2a7000",letterSpacing:"0.4em",textTransform:"uppercase",marginBottom:2}},activeSweep.status==="drawn"?"🎰 DRAWN":"🎰 OPEN"),
+          h("div",{style:{fontSize:15,fontStyle:"italic",color:"#f0d060"}},activeSweep.raceName),
+          h("div",{style:{fontSize:10,color:"#4a7000"}},fmtMoney(activeSweep.stake)+" per person · Pot: "+fmtMoney(Object.keys(activeSweep.entries||{}).length*activeSweep.stake))
+        ),
+        !activeSweep.entries?.[me.id]&&activeSweep.status==="open"&&h("button",{onClick:()=>enterSweep(activeSweep.id),style:{background:"#1a3000",border:"1px solid #4a7000",color:"#a0c030",padding:"7px 12px",borderRadius:6,fontSize:10,fontStyle:"italic",cursor:"pointer"}},"Enter 🎟")
+      ),
+      /* entries */
+      h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4,marginBottom:8}},
+        Object.values(activeSweep.entries||{}).map(e=>h("div",{key:e.userId,style:{background:"#0d1500",border:"1px solid "+(e.userId===me.id?"#4a7000":"#1a3000"),borderRadius:6,padding:"6px 8px",display:"flex",alignItems:"center",gap:5}},
+          h("div",{style:{width:20,height:20,borderRadius:"50%",background:"#1a3000",display:"flex",alignItems:"center",justifyContent:"center",fontSize:7,color:"#e8d5a0",fontWeight:700,flexShrink:0}},(e.name||"?").slice(0,2).toUpperCase()),
+          h("div",null,
+            h("div",{style:{fontSize:9,fontStyle:"italic",color:e.userId===me.id?"#f0d060":"#8a9a60"}},e.name),
+            e.drawn&&h("div",{style:{fontSize:8,color:"#6aaa00"}},e.horse||"TBC"),
+            !e.drawn&&h("div",{style:{fontSize:8,color:"#2a4a00"}},"In the draw")
+          )
+        ))
+      ),
+      isAdmin&&activeSweep.status==="open"&&Object.keys(activeSweep.entries||{}).length>=2&&h("button",{onClick:()=>drawHorses(activeSweep.id),style:{width:"100%",background:"linear-gradient(135deg,#2a3000,#1a2000)",border:"1px solid #8a8a00",color:"#f0d060",padding:"9px",borderRadius:7,fontSize:11,fontStyle:"italic",cursor:"pointer",marginBottom:5}},"🎲 Draw Horses!"),
+      isAdmin&&activeSweep.status==="drawn"&&h("button",{onClick:()=>settleResult(activeSweep.id),style:{width:"100%",background:"#1a1000",border:"1px solid #4a3000",color:"#c0a030",padding:"8px",borderRadius:7,fontSize:10,fontStyle:"italic",cursor:"pointer"}},"Settle Result")
+    ),
+    /* past sweeps */
+    sweeps.filter(s=>s.status==="settled").map(s=>h("div",{key:s.id,style:{background:"#0d1500",border:"1px solid #1a3000",borderRadius:8,padding:"10px 12px",marginBottom:5}},
+      h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center"}},
+        h("div",null,
+          h("div",{style:{fontSize:11,fontStyle:"italic",color:"#c0d870"}},s.raceName),
+          h("div",{style:{fontSize:9,color:"#4a7000"}},"🏆 "+s.winnerName+" drew "+s.winningHorse)
+        ),
+        h("div",{style:{fontSize:14,fontStyle:"italic",color:"#f0d060"}},fmtMoney(s.pot))
+      )
+    ))
+  );
+}
+
+/* ── LEADERBOARD ── */
+function LeaderboardView({state,me}){
+  const players=Object.values(state.players||{});
+  const tips=Object.values(state.tips||{});
+  const bets=Object.values(state.bets||{});
+
+  const ranked=players.map(p=>{
+    const myTips=tips.filter(t=>t.userId===p.id);
+    const settled=myTips.filter(t=>t.correct!==null);
+    const correct=settled.filter(t=>t.correct).length;
+    const myBets=bets.filter(b=>b.userId===p.id&&b.result!==null);
+    const pl=myBets.reduce((a,b)=>a+(b.returns||0)-(b.stake||0),0);
+    const score=correct*10+Math.round(pl);
+    return{...p,correct,tips:settled.length,pl,score};
+  }).sort((a,b)=>b.score-a.score);
+
+  return h("div",{className:"fade"},
+    h("div",{style:{textAlign:"center",marginBottom:12}},
+      h("div",{style:{fontSize:7,color:"#4a7000",letterSpacing:"0.5em",textTransform:"uppercase",marginBottom:4}},"🏆 Leaderboard"),
+      h("div",{style:{fontSize:9,color:"#2a4a00"}},"Score = 10pts per correct tip + P&L in €")
+    ),
+    ranked.map((p,i)=>h("div",{key:p.id,style:{background:p.id===me.id?"linear-gradient(135deg,#1a2800,#0d1500)":"#111d00",border:"1px solid "+(p.id===me.id?"#4a7000":"#1a3000"),borderRadius:9,padding:"10px 12px",marginBottom:5,display:"flex",alignItems:"center",gap:8}},
+      h("div",{style:{fontSize:i<3?20:12,color:i===0?"#f0d060":i===1?"#c0c0c0":i===2?"#cd7f32":"#2a4a00",minWidth:24,textAlign:"center"}},i===0?"🥇":i===1?"🥈":i===2?"🥉":i+1),
+      h("div",{style:{width:30,height:30,borderRadius:"50%",background:"#1a3000",border:"2px solid #2a5000",display:"flex",alignItems:"center",justifyContent:"center",fontSize:9,color:"#e8d5a0",fontWeight:700,flexShrink:0}},p.avatar||"?"),
+      h("div",{style:{flex:1}},
+        h("div",{style:{fontSize:12,fontStyle:"italic",color:"#e8d5a0"}},p.name),
+        h("div",{style:{fontSize:8,color:"#2a4a00"}},p.correct+" correct tips · P&L "+(p.pl>=0?"+":"")+fmtMoney(p.pl))
+      ),
+      h("div",{style:{textAlign:"right"}},
+        h("div",{style:{fontSize:7,color:"#1a4000",letterSpacing:"0.1em",textTransform:"uppercase"}},"Score"),
+        h("div",{style:{fontSize:20,fontStyle:"italic",color:"#a0c030"}},p.score)
+      )
+    )),
+    ranked.length===0&&h("div",{style:{textAlign:"center",padding:"30px",fontSize:12,fontStyle:"italic",color:"#1a4000"}},"Make tips and log bets to appear on the board")
+  );
+}
+
+/* ── ADMIN ── */
+function AdminView({state,update}){
+  const[tab,setTab]=useState("players");
+  const players=Object.values(state.players||{});
+  const[pForm,setPForm]=useState({name:"",pin:""});
+  const[saved,setSaved]=useState(false);
+  const flash=()=>{setSaved(true);setTimeout(()=>setSaved(false),1200);};
+
+  const addPlayer=()=>{
+    if(!pForm.name.trim()||pForm.pin.length!==4){alert("Name + 4-digit PIN required");return;}
+    const id=uid();
+    update(s=>({...s,players:{...(s.players||{}),[id]:{id,name:pForm.name.trim(),pin:pForm.pin,avatar:pForm.name.trim().slice(0,2).toUpperCase(),stats:{tips:0,correct:0}}}}));
+    setPForm({name:"",pin:""});flash();
+  };
+
+  const deletePlayer=(id)=>{
+    if(!confirm("Remove this player?"))return;
+    update(s=>{const p={...s.players};delete p[id];return{...s,players:p};});
+  };
+
+  return h("div",{className:"fade"},
+    h("div",{style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:8,padding:"8px 12px",marginBottom:10,display:"flex",justifyContent:"space-between"}},
+      h("div",{style:{fontSize:11,fontStyle:"italic",color:"#e8d5a0"}},"⚙️ Admin"),
+      saved&&h("div",{style:{fontSize:9,color:"#6aaa00"}},"✓ Saved")
+    ),
+    h("div",{style:{display:"flex",background:"#111d00",border:"1px solid #1a3000",borderRadius:7,overflow:"hidden",marginBottom:10}},
+      [{id:"players",l:"👤 Players"},{id:"reset",l:"🗑 Reset"}].map(t=>
+        h("button",{key:t.id,onClick:()=>setTab(t.id),style:{flex:1,padding:"8px",border:"none",background:tab===t.id?"#1a3000":"transparent",color:tab===t.id?"#f0d060":"#2a4a00",fontSize:10,cursor:"pointer",borderBottom:tab===t.id?"2px solid #a0c030":"2px solid transparent"}},t.l)
+      )
+    ),
+    tab==="players"&&h("div",null,
+      h("div",{style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:8,padding:"11px 12px",marginBottom:9}},
+        h("div",{style:{fontSize:8,color:"#4a7000",letterSpacing:"0.2em",textTransform:"uppercase",marginBottom:8}},"Add Returning Player"),
+        [{l:"Name",k:"name",t:"text",ph:"Player name"},{l:"4-Digit PIN",k:"pin",t:"password",ph:"••••"}].map(({l,k,t,ph})=>
+          h("div",{key:k,style:{marginBottom:7}},
+            h("div",{style:{fontSize:8,color:"#2a4a00",letterSpacing:"0.15em",textTransform:"uppercase",marginBottom:3}},l),
+            h("input",{type:t,value:pForm[k],onChange:e=>setPForm(f=>({...f,[k]:k==="pin"?e.target.value.replace(/\D/g,"").slice(0,4):e.target.value})),placeholder:ph,style:{width:"100%",background:"#0d1500",border:"1px solid #1a3000",borderRadius:6,color:"#e8d5a0",fontSize:12,padding:"7px 9px",outline:"none",textAlign:t==="password"?"center":"left",letterSpacing:t==="password"?"0.2em":"normal"}})
+          )
+        ),
+        h("button",{onClick:addPlayer,style:{width:"100%",background:"#1a3000",border:"1px solid #2a6000",color:"#e8d5a0",padding:"8px",borderRadius:7,fontSize:11,cursor:"pointer"}},"Add Player")
+      ),
+      players.map(p=>h("div",{key:p.id,style:{background:"#111d00",border:"1px solid #1a3000",borderRadius:7,padding:"8px 11px",marginBottom:4,display:"flex",alignItems:"center",gap:7}},
+        h("div",{style:{width:26,height:26,borderRadius:"50%",background:"#1a3000",border:"1px solid #2a5000",display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,color:"#e8d5a0",fontWeight:700,flexShrink:0}},p.avatar||"?"),
+        h("div",{style:{flex:1}},
+          h("div",{style:{fontSize:11,fontStyle:"italic",color:"#e8d5a0"}},p.name),
+          p.admin&&h("div",{style:{fontSize:7,color:"#a0c030"}},"host"),
+          p.guest&&h("div",{style:{fontSize:7,color:"#6a6a00"}},"guest")
+        ),
+        !p.admin&&h("button",{onClick:()=>deletePlayer(p.id),style:{background:"transparent",border:"1px solid #3a1010",color:"#6a2020",fontSize:11,padding:"3px 8px",borderRadius:4,cursor:"pointer"}},"✕")
+      ))
+    ),
+    tab==="reset"&&h("div",null,
+      h("div",{style:{background:"rgba(200,50,50,.06)",border:"1px solid rgba(200,50,50,.15)",borderRadius:7,padding:"9px 11px",fontSize:10,color:"#aa4040",fontStyle:"italic",marginBottom:9}},"⚠️ Cannot be undone."),
+      [{l:"Clear all races & results",fn:()=>{if(confirm("Clear all races?"))update(s=>({...s,races:{},tips:{}}))}},
+       {l:"Clear all bets",fn:()=>{if(confirm("Clear all bets?"))update(s=>({...s,bets:{}}))}},
+       {l:"Clear sweepstakes",fn:()=>{if(confirm("Clear sweepstakes?"))update(s=>({...s,sweepstakes:{}}))}},
+       {l:"Reset all player stats",fn:()=>{if(confirm("Reset stats?"))update(s=>{const p={};Object.values(s.players||{}).forEach(pl=>{p[pl.id]={...pl,stats:{tips:0,correct:0}};});return{...s,players:p};})}}
+      ].map(({l,fn})=>h("button",{key:l,onClick:fn,style:{width:"100%",background:"rgba(120,20,20,.06)",border:"1px solid #2a0a0a",color:"#6a2020",padding:"9px",borderRadius:7,fontSize:10,fontStyle:"italic",cursor:"pointer",marginBottom:5}},l))
+    )
+  );
+}
+
+/* ── BOOT ── */
+function Root(){
+  const[appState,setAppState]=useState(null);
+  const[s,setS]=useState({players:{},races:{},tips:{},bets:{},sweepstakes:{},sideBets:{}});
+
+  useEffect(()=>{
+    if(!db)return;
+    const u=onValue(ref(db,DB),snap=>{const v=snap.val();if(v!==null)setAppState(v);});
+    return()=>u();
+  },[]);
+
+  return h(App);
+}
+
+createRoot(document.getElementById("root")).render(h(App));
+</script>
+</body>
+</html>
