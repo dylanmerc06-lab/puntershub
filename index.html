@@ -43,8 +43,7 @@ const DB="v1/racing";
 
 const RACING_USER="xXLg0nIK9aYV7TSCQBLDoGz1",RACING_PASS="cAz6tIMvcRjKswNFdSZX9QOj";
 async function racingFetch(path,params={}){
-  const qs=Object.keys(params).length?"?"+new URLSearchParams(params).toString():"";
-  const res=await fetch("/.netlify/functions/racing"+path+qs);
+const res=await fetch("/.netlify/functions/racing/"+path.replace(/^\//,"")+qs);  const res=await fetch("/.netlify/functions/racing"+path+qs);
   if(!res.ok)throw new Error("API error "+res.status);
   return res.json();
 }
